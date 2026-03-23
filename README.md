@@ -16,14 +16,6 @@ npx clawhub@latest install envy
 
 Restart OpenClaw. Done.
 
-### For live trading (optional)
-
-Install the Hyperliquid executor skill separately:
-
-```bash
-npx clawhub@latest install hyperliquid
-```
-
 ---
 
 ## Quick Start
@@ -51,6 +43,52 @@ The agent handles everything — subscription, portfolio, signals, strategies, a
 4. "Start the monitor"
 5. "Check my positions"
 ```
+
+---
+
+## Go Live on Hyperliquid
+
+Paper trading runs by default. When you're ready for real money:
+
+### 1. Install the Hyperliquid skill
+
+```bash
+npx clawhub@latest install hyperliquid
+```
+
+### 2. Export your wallet
+
+Run in your terminal (not in chat):
+
+```bash
+cd ~/.openclaw/workspace/skills/envy && node envy.js wallet
+```
+
+This shows your mnemonic and private key. Import the private key into MetaMask.
+
+### 3. Fund your account
+
+Deposit funds to [Hyperliquid](https://app.hyperliquid.xyz) using MetaMask. The wallet address is the same one Envy uses for subscriptions — one wallet for everything.
+
+### 4. Switch to live
+
+In OpenClaw chat:
+
+```
+"Switch to live trading on Hyperliquid"
+```
+
+The agent updates `controller.yaml` and restarts the controller. It reads your wallet automatically from `wallet.json` — no environment variables to configure.
+
+### Or manually:
+
+Edit `controller.yaml`:
+
+```yaml
+executor: hyperliquid
+```
+
+Restart the controller.
 
 ---
 
@@ -134,6 +172,12 @@ You: "How are my positions?"
 
 Agent: 2 open — BTC LONG +1.2%, ETH SHORT -0.3%
        Daily P&L: +$12.40
+
+You: "Switch to live trading on Hyperliquid"
+
+Agent: Confirmed. Updating executor to hyperliquid...
+       Restarting controller with live trading.
+       ⚠️ Real funds active. Risk rules unchanged.
 ```
 
 ---
@@ -190,7 +234,7 @@ allocations:
 | Executor | What it does | Required |
 |----------|-------------|----------|
 | `paper` | Simulated trading, no real funds (default) | Nothing |
-| `hyperliquid` | Live perpetual futures trading | `npx clawhub@latest install hyperliquid` + private key |
+| `hyperliquid` | Live perpetual futures trading | `npx clawhub@latest install hyperliquid` + fund wallet |
 | `auto` | Try Hyperliquid, fall back to paper | Nothing |
 
 ---

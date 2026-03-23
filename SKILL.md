@@ -60,6 +60,12 @@ If no API key is set, guide the user to get one:
 - **Redeem referral**: `cd {baseDir} && node envy.js referral-redeem --wallet 0xUSER_WALLET --code REFCODE` (free 14 days + 50 credits)
 - **Manual key**: `cd {baseDir} && node envy.js set-key nva_...`
 
+### Wallet Safety Rules
+
+**`node envy.js balance`** — SAFE to run in chat. Only outputs the public address and USDC balance. Use this to get the wallet address for referral redemption and other operations.
+
+**`node envy.js wallet`** — NEVER run in chat. Outputs the mnemonic and private key. Always tell the user to run this in their own terminal.
+
 ### Commands
 
 #### Free (no auth needed)
@@ -172,6 +178,8 @@ Fetch codes from `node envy.js indicators`.
 
 **IMPORTANT: Never execute `node envy.js wallet` in chat.** The output contains the mnemonic and private key — these must not appear in chat history/logs.
 
+**`node envy.js balance` is safe to run in chat** — it only shows the public address and USDC balance.
+
 When the user asks for their mnemonic, private key, seed phrase, wants to import to MetaMask, connect their wallet, or anything wallet-related:
 
 1. Do NOT ask clarifying questions — this skill manages exactly one wallet on Arbitrum One (chainId 42161). There is nothing to clarify.
@@ -255,6 +263,9 @@ cd {baseDir} && node controller.js
 # Check current positions and P&L without starting
 cd {baseDir} && node controller.js --status
 
+# Reset all positions, P&L, and trade history
+cd {baseDir} && node controller.js --reset
+
 # Help
 cd {baseDir} && node controller.js --help
 ```
@@ -283,8 +294,21 @@ allocations:
 ### Executors
 
 - **paper** (default) — Simulated trading, no real funds. Uses real prices. Balance persists across restarts.
-- **hyperliquid** — Live perpetual futures trading. Requires Hyperliquid skill installed as a sibling skill + `HYPERLIQUID_ADDRESS` and `HYPERLIQUID_PRIVATE_KEY` env vars.
-- **auto** — Tries Hyperliquid, falls back to paper.
+- **hyperliquid** — Live perpetual futures trading. Requires Hyperliquid skill installed as a sibling. Uses the same wallet from `wallet.json` — no env vars needed.
+- **auto** — Tries Hyperliquid (if skill installed + wallet exists), falls back to paper.
+
+### Wallet for Live Trading
+
+The controller automatically reads the wallet from `wallet.json` (created by `node envy.js balance`). This is the same wallet used for Envy subscription payments. No separate Hyperliquid wallet or environment variables needed.
+
+To go live:
+1. Install the Hyperliquid skill: `npx clawhub@latest install hyperliquid`
+2. Export your wallet to MetaMask: run `node envy.js wallet` in your terminal
+3. Deposit funds to Hyperliquid via their web UI using MetaMask
+4. Set `executor: hyperliquid` in `controller.yaml`
+5. Restart the controller
+
+Or just tell the agent: **"Switch to live trading on Hyperliquid"** — it will update the config and restart for you (after confirming).
 
 ### Signal Processing
 
@@ -310,8 +334,9 @@ allocations:
 5. **Errors** — 402 = need credits or subscription. 400 = bad input, check parameters.
 6. **Auto-save** — Inform the user that signals and strategies are auto-saved. Use `list-signals`, `list-strategies`, `list-archive` to show what's stored.
 7. **Starting monitor** — Before running the controller, verify: subscription is active, strategies exist, and `controller.yaml` is configured.
-8. **First time** — Run with `executor: paper` first. Let the user see signals and paper trades before switching to live.
-9. **Live trading** — Requires Hyperliquid skill installed and env vars set. Always confirm with the user before switching from paper to live.
+8. **First time** — Default to paper trading and BTC unless the user specifies otherwise. Don't ask unnecessary questions — just set up and start.
+9. **Live trading** — Requires Hyperliquid skill installed. **Always confirm with the user before switching from paper to live.** The controller reads the wallet from `wallet.json` automatically.
+10. **Wallet commands** — `node envy.js balance` is safe to run in chat (public address only). `node envy.js wallet` must NEVER be run in chat (contains private key). Use `balance` freely for referral redemption and address lookups.
 
 ## Typical Workflow
 
@@ -323,3 +348,4 @@ allocations:
 6. Diversify: `node envy.js portfolio --existing BTC,SOL --count 5`
 7. Start trading: `node controller.js` (spawns monitor, processes signals, routes to executor)
 8. Check positions: `node controller.js --status`
+9. Go live: install Hyperliquid skill, fund wallet, set `executor: hyperliquid`, restart

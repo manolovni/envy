@@ -9,6 +9,7 @@ const yaml = require('yaml');
 // ============================================================================
 const CONFIG_FILE = path.join(__dirname, 'controller.yaml');
 const STATE_FILE = path.join(__dirname, 'state.json');
+const WALLET_FILE = path.join(__dirname, 'wallet.json');
 const STRATEGIES_DIR = path.join(__dirname, 'strategies');
 
 // ============================================================================
@@ -378,6 +379,19 @@ function findExternalSkillScript(filename) {
   return null;
 }
 
+/**
+ * Load wallet credentials from wallet.json (created by envy.js).
+ * Returns { address, privateKey } or null if file doesn't exist.
+ */
+function loadWallet() {
+  if (!fs.existsSync(WALLET_FILE)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(WALLET_FILE, 'utf8'));
+    if (data.address && data.privateKey) return { address: data.address, privateKey: data.privateKey };
+  } catch {}
+  return null;
+}
+
 function createExecutor(config, state) {
   const type = config.executor;
 
@@ -387,21 +401,31 @@ function createExecutor(config, state) {
 
   if (type === 'hyperliquid') {
     const scriptPath = findExternalSkillScript('hyperliquid.mjs');
-    if (!scriptPath) throw new Error('Hyperliquid skill not found in sibling folders. Install it: npx clawhub@latest install hyperliquid');
+    if (!scriptPath) throw new Error('Hyperliquid skill not found. Install it: npx clawhub@latest install hyperliquid');
 
-    const address = process.env.HYPERLIQUID_ADDRESS;
-    const privateKey = process.env.HYPERLIQUID_PRIVATE_KEY;
-    if (!privateKey) throw new Error('HYPERLIQUID_PRIVATE_KEY env var required for live trading');
-    if (!address) throw new Error('HYPERLIQUID_ADDRESS env var required');
+    // Read from wallet.json first, fall back to env vars
+    const wallet = loadWallet();
+    const address = wallet?.address || process.env.HYPERLIQUID_ADDRESS;
+    const privateKey = wallet?.privateKey || process.env.HYPERLIQUID_PRIVATE_KEY;
 
+    if (!privateKey) throw new Error('No wallet found. Run "node envy.js balance" to create one, or set HYPERLIQUID_PRIVATE_KEY env var.');
+    if (!address) throw new Error('No wallet address found.');
+
+    console.error(`[controller] Using wallet: ${address.slice(0, 6)}...${address.slice(-4)}`);
     return new HyperliquidExecutor(scriptPath, address, privateKey);
   }
 
   if (type === 'auto') {
     const scriptPath = findExternalSkillScript('hyperliquid.mjs');
-    if (scriptPath && process.env.HYPERLIQUID_PRIVATE_KEY) {
-      console.error('[controller] Auto-discovered Hyperliquid executor');
-      return new HyperliquidExecutor(scriptPath, process.env.HYPERLIQUID_ADDRESS, process.env.HYPERLIQUID_PRIVATE_KEY);
+    if (scriptPath) {
+      const wallet = loadWallet();
+      const address = wallet?.address || process.env.HYPERLIQUID_ADDRESS;
+      const privateKey = wallet?.privateKey || process.env.HYPERLIQUID_PRIVATE_KEY;
+
+      if (address && privateKey) {
+        console.error(`[controller] Auto-discovered Hyperliquid executor, wallet: ${address.slice(0, 6)}...${address.slice(-4)}`);
+        return new HyperliquidExecutor(scriptPath, address, privateKey);
+      }
     }
     console.error('[controller] No live executor found — falling back to paper mode');
     return new PaperExecutor(state);
@@ -748,11 +772,12 @@ function parseArgs(args) {
 
 function printUsage() {
   console.error(`
-Envy Controller v1.0
+Envy Controller v1.1
 
 USAGE:
   node controller.js                    Start with controller.yaml config
   node controller.js --status           Show current positions and P&L
+  node controller.js --reset            Clear all positions, P&L, and trade history
   node controller.js --help             Show this help
 
 CONFIG:
@@ -763,6 +788,11 @@ EXECUTORS:
   paper              Simulated trading, no real funds (default)
   hyperliquid        Live trading via Hyperliquid skill (install separately)
   auto               Try Hyperliquid, fall back to paper
+
+WALLET:
+  Reads wallet from wallet.json (created by envy.js) automatically.
+  No need to set environment variables for Hyperliquid trading.
+  To go live: install hyperliquid skill, set executor to hyperliquid, fund wallet on Hyperliquid.
 `);
 }
 
@@ -779,6 +809,19 @@ async function main() {
 
   if (opts.help) {
     printUsage();
+    process.exit(0);
+  }
+
+  // Reset: clear state and trade log
+  if (opts.reset) {
+    const files = [STATE_FILE, path.join(__dirname, 'paper_trades.jsonl')];
+    for (const f of files) {
+      if (fs.existsSync(f)) {
+        fs.unlinkSync(f);
+        console.error(`[controller] Deleted: ${f}`);
+      }
+    }
+    console.error('[controller] State reset. Positions, P&L, and trade history cleared.');
     process.exit(0);
   }
 
