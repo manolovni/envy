@@ -179,6 +179,22 @@ class StateManager {
 }
 
 // ============================================================================
+// BINANCE PRICE FALLBACK
+// ============================================================================
+async function getBinancePrice(coin) {
+  try {
+    const symbol = coin.toUpperCase() + 'USDT';
+    const res = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${symbol}`);
+    if (!res.ok) return 0;
+    const data = await res.json();
+    const price = parseFloat(data.price);
+    return isNaN(price) ? 0 : price;
+  } catch {
+    return 0;
+  }
+}
+
+// ============================================================================
 // EXECUTOR INTERFACE
 // ============================================================================
 
@@ -238,25 +254,46 @@ class PaperExecutor {
   }
 
   async getPrice(coin) {
-    // Use snapshot for real prices — envy.js is in the same directory
+    // 1) Try envy.js snapshot (NVArena indicator)
     try {
       const envyPath = path.join(__dirname, 'envy.js');
       if (fs.existsSync(envyPath)) {
         const result = await execCommand('node', [envyPath, 'snapshot', '--coins', coin, '--indicators', 'CLOSE_PRICE_15M']);
         const data = JSON.parse(result);
         const priceInd = data?.snapshot?.[coin]?.find(i => i.indicatorCode === 'CLOSE_PRICE_15M');
-        if (priceInd) {
+        if (priceInd && priceInd.value > 0) {
           this.priceCache[coin] = priceInd.value;
           return priceInd.value;
         }
       }
     } catch {}
-    return this.priceCache[coin] || 0;
+
+    // 2) Fallback: Binance public ticker
+    try {
+      const binancePrice = await getBinancePrice(coin);
+      if (binancePrice > 0) {
+        console.error(`[executor:paper] Price for ${coin} via Binance fallback: $${binancePrice}`);
+        this.priceCache[coin] = binancePrice;
+        return binancePrice;
+      }
+    } catch {}
+
+    // 3) Last resort: cached price
+    if (this.priceCache[coin] && this.priceCache[coin] > 0) {
+      console.error(`[executor:paper] Price for ${coin} via cache (stale): $${this.priceCache[coin]}`);
+      return this.priceCache[coin];
+    }
+
+    return 0;
   }
 
   async marketBuy(coin, sizeUsd) {
     const price = await this.getPrice(coin);
-    const size = price > 0 ? sizeUsd / price : 0;
+    if (price <= 0) {
+      console.error(`[executor:paper] SKIP marketBuy ${coin} — price unavailable`);
+      return { orderId: null, filled: 0, price: 0 };
+    }
+    const size = sizeUsd / price;
     this.balanceUsd -= sizeUsd;
     this.positions[coin] = { direction: 'LONG', size, sizeUsd, entryPrice: price };
     const trade = { action: 'BUY', coin, size, sizeUsd, price, timestamp: new Date().toISOString() };
@@ -266,7 +303,11 @@ class PaperExecutor {
 
   async marketSell(coin, sizeUsd) {
     const price = await this.getPrice(coin);
-    const size = price > 0 ? sizeUsd / price : 0;
+    if (price <= 0) {
+      console.error(`[executor:paper] SKIP marketSell ${coin} — price unavailable`);
+      return { orderId: null, filled: 0, price: 0 };
+    }
+    const size = sizeUsd / price;
     this.balanceUsd -= sizeUsd;
     this.positions[coin] = { direction: 'SHORT', size, sizeUsd, entryPrice: price };
     const trade = { action: 'SELL', coin, size, sizeUsd, price, timestamp: new Date().toISOString() };
@@ -278,6 +319,10 @@ class PaperExecutor {
     const pos = this.positions[coin];
     if (!pos) return { orderId: null, filled: 0, price: 0 };
     const price = await this.getPrice(coin);
+    if (price <= 0) {
+      console.error(`[executor:paper] SKIP close ${coin} — price unavailable, position kept open`);
+      return { orderId: null, filled: 0, price: 0 };
+    }
     this.balanceUsd += pos.sizeUsd;
     const pnlPct = pos.direction === 'LONG'
       ? (price - pos.entryPrice) / pos.entryPrice
@@ -644,6 +689,12 @@ class Controller {
         result = await this.executor.marketSell(coin, sizeUsd);
       }
 
+      // Guard: if executor couldn't get a price, don't record the position
+      if (!result.orderId) {
+        this.log(`ABORT ENTRY ${direction} ${coin} via ${signal} — executor returned no fill (price unavailable)`);
+        return;
+      }
+
       const price = result.price || 0;
       const holdLimit = Math.min(maxHoldHours, this.config.risk.maxHoldHours);
 
@@ -678,6 +729,13 @@ class Controller {
 
     try {
       const result = await this.executor.closePosition(coin);
+
+      // Guard: if executor couldn't close (price unavailable), don't remove from state
+      if (!result.orderId) {
+        this.log(`DEFER EXIT ${coin} — price unavailable, will retry on next signal or hold timer`);
+        return;
+      }
+
       const exitPrice = result.price || 0;
       const trade = this.state.closePosition(coin, exitPrice, 'exit_signal');
 
@@ -722,6 +780,13 @@ class Controller {
 
       try {
         const result = await this.executor.closePosition(pos.coin);
+
+        // Guard: if executor couldn't close, skip — will retry next minute
+        if (!result.orderId) {
+          this.log(`DEFER force close ${pos.coin} — price unavailable, will retry next cycle`);
+          continue;
+        }
+
         const exitPrice = result.price || 0;
         const trade = this.state.closePosition(pos.coin, exitPrice, 'max_hold_exceeded');
 
